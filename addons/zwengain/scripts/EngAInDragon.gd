@@ -14,7 +14,14 @@ var flight_time = 0.0
 var center_position = Vector2()
 
 # AI Director integration
+const AI_TIMEOUT_SECONDS = 50.0
+const MAX_TYPED_INPUT_BYTES = 4096
 var waiting_for_ai = false
+var ai_timeout_timer: Timer
+var active_client_request_id = ""
+var active_submitted_text = ""
+var request_sequence = 0
+var speech_generation = 0
 var fallback_responses = {
     "greeting": "Ancient draconic consciousness acknowledges your presence at this cosmic nexus.",
     "location": "We exist within the Cosmic Command Center, where reality bends to focused will.",
@@ -22,69 +29,68 @@ var fallback_responses = {
     "default": "The interface processes your intent through layers of draconic wisdom and cosmic understanding."
 }
 
-func send_to_ai_director(player_input: String):
-    var http = HTTPRequest.new()
-    add_child(http)
-    
-    var url = "http://localhost:5000/engain"
-    var headers = ["Content-Type: application/json"]
-    var data = JSON.stringify({"input": player_input})
-    
-    http.request(url, headers, HTTPClient.METHOD_POST, data)
-    
 func _on_line_edit_text_submitted(text: String):
-    if not text.is_empty():
-        print("🎮 Player input: ", text)
-        
-        # Capture snapshot for visual context
-        if snapshot_manager:
-            snapshot_manager.capture_event("message_received", {"command": text})
-        
-        # Send to EngAIn for AI co-direction
-        send_to_ai_director(text)
-        
+    var submitted_text = text.strip_edges()
+    if submitted_text.is_empty():
+        return
+    if submitted_text.to_utf8_buffer().size() > MAX_TYPED_INPUT_BYTES:
         input_box.clear()
-        input_box.placeholder_text = "EngAIn is thinking..."
-        
-        # Set timeout for AI response
-        setup_ai_timeout()
-    
+        speech_label.text = "Input is too long for the text-only EngAIn channel."
+        return
+    if waiting_for_ai:
+        print("⏳ EngAIn is already processing a request")
+        return
+
+    print("🎮 Player input: ", submitted_text)
+
+    # Capture snapshot for visual context
+    if snapshot_manager:
+        snapshot_manager.capture_event("message_received", {"command": submitted_text})
+
     if not engain_bridge:
         print("❌ ERROR: EngAIn bridge is null!")
         waiting_for_ai = false
         dragon_speak("EngAIn bridge not connected - using fallback.")
         return
-    
+
     # Add visual context if available
     var additional_context = {}
+    request_sequence += 1
+    active_client_request_id = "dragon_%d_%d" % [Time.get_ticks_usec(), request_sequence]
+    active_submitted_text = submitted_text
+    additional_context["client_request_id"] = active_client_request_id
     if snapshot_manager:
         var stats = snapshot_manager.get_storage_stats()
         additional_context["visual_snapshots_available"] = stats.total_snapshots > 0
         additional_context["recent_visual_events"] = ["dragon_flight", "energy_streams", "crowd_activity"]
-    
-    print("🔍 DEBUG: About to call engain_bridge.send_to_engain...")
-    
-    # Send to EngAIn
-    var fallback = get_fallback_response(input_box.text if input_box else "")
-    
-    print("🔍 DEBUG: Called engain_bridge.send_to_engain successfully")
+
+    waiting_for_ai = true
+    input_box.editable = false
+    engain_bridge.send_to_engain(submitted_text, additional_context)
+    input_box.clear()
+    input_box.placeholder_text = "EngAIn is thinking..."
+    setup_ai_timeout()
 
 func setup_ai_timeout():
     """Setup timeout for AI response"""
-    var timeout_timer = Timer.new()
-    timeout_timer.wait_time = 10.0  # 10 second timeout
-    timeout_timer.one_shot = true
-    timeout_timer.timeout.connect(_on_ai_timeout)
-    add_child(timeout_timer)
-    timeout_timer.start()
+    if not ai_timeout_timer:
+        ai_timeout_timer = Timer.new()
+        ai_timeout_timer.one_shot = true
+        ai_timeout_timer.timeout.connect(_on_ai_timeout)
+        add_child(ai_timeout_timer)
+    ai_timeout_timer.stop()
+    ai_timeout_timer.start(AI_TIMEOUT_SECONDS)
 
 func _on_ai_timeout():
     """Handle AI timeout with fallback"""
     if waiting_for_ai:
         waiting_for_ai = false
-        var fallback = get_fallback_response(input_box.text if input_box else "")
+        active_client_request_id = ""
+        var fallback = get_fallback_response(active_submitted_text)
+        active_submitted_text = ""
         dragon_speak(fallback)
         input_box.placeholder_text = "send command here"
+        input_box.editable = true
         print("⏰ AI timeout - used fallback response")
 
 func get_fallback_response(input_text: String) -> String:
@@ -174,20 +180,41 @@ func _physics_process(delta):
 
 func _on_ai_decision(ai_decision_data: Dictionary):
     """Handle decision from EngAIn AI Director"""
+    var response_client_request_id = str(ai_decision_data.get("client_request_id", ""))
+    if not waiting_for_ai or response_client_request_id != active_client_request_id:
+        print("⚠️ Ignored stale or mismatched EngAIn response")
+        return
+
+    var narrative_response = ai_decision_data.get("narrative_response", "")
+    var action_type = ai_decision_data.get("action_type", "")
+    var state_changes = ai_decision_data.get("state_changes", null)
+    var entropy_impact = ai_decision_data.get("entropy_impact", null)
+    if not narrative_response is String or narrative_response.strip_edges().is_empty():
+        print("⚠️ Ignored non-text EngAIn response")
+        return
+    if action_type != "OBSERVATION":
+        print("⚠️ Ignored non-observational EngAIn response")
+        return
+    if not state_changes is Dictionary or not state_changes.is_empty():
+        print("⚠️ Ignored state-mutating EngAIn response")
+        return
+    if not (entropy_impact is int or entropy_impact is float) or float(entropy_impact) != 0.0:
+        print("⚠️ Ignored entropy-mutating EngAIn response")
+        return
+
     waiting_for_ai = false
-    
-    var narrative_response = ai_decision_data.get("narrative_response", "The cosmic interface hums with contemplation.")
-    var action_type = ai_decision_data.get("action_type", "OBSERVATION")
+    active_client_request_id = ""
+    active_submitted_text = ""
+    if ai_timeout_timer:
+        ai_timeout_timer.stop()
     var director_analysis = ai_decision_data.get("director_analysis", "")
-    
-    # Apply any special effects based on action type
-    apply_ai_decision_effects(action_type, ai_decision_data)
-    
+
     # Speak the AI-generated response
     dragon_speak(narrative_response)
     
     # Reset input placeholder
     input_box.placeholder_text = "send command here"
+    input_box.editable = true
     
     print("🎭 AI Director Action: ", action_type)
     if director_analysis:
@@ -245,6 +272,8 @@ func create_character_effect():
     print("✨ Character development effect")
 
 func dragon_speak(text: String):
+    speech_generation += 1
+    var generation = speech_generation
     print("🐉 Dragon (EngAIn): ", text)
     
     # Capture AI-generated speech
@@ -266,7 +295,8 @@ func dragon_speak(text: String):
     # Auto-clear based on text length
     var display_time = max(3.0, min(10.0, text.length() * 0.05))
     await get_tree().create_timer(display_time).timeout
-    speech_label.text = "EngAIn Dragon awaits your input..."
+    if generation == speech_generation:
+        speech_label.text = "EngAIn Dragon awaits your input..."
 
 func _input(event):
     if event is InputEventKey and event.pressed:
@@ -285,20 +315,12 @@ func _input(event):
                     print("📈 Narrative Tension: ", engain_bridge.get_narrative_tension())
             
             KEY_F10:
-                # Trigger AI-driven event
-                if engain_bridge:
-                    engain_bridge.add_pending_decision("Player requested manual AI event trigger")
-                    engain_bridge.send_to_engain("surprise me with something interesting", {
-                        "manual_trigger": true,
-                        "player_request": "surprise_event"
-                    })
-                    print("🎲 Requested surprise event from AI director")
+                print("🔒 Manual AI event trigger disabled in the serialized text-only lane")
 
 # Public API for other systems to interact with AI director
 func request_ai_decision(context: String, additional_data: Dictionary = {}):
-    """Allow other systems to request AI director input"""
-    if engain_bridge:
-        engain_bridge.send_to_engain(context, additional_data)
+    """Legacy API disabled while the single text-only request lane is active"""
+    push_warning("request_ai_decision is disabled; use the serialized LineEdit lane")
 
 func get_ai_director_state() -> Dictionary:
     """Get current AI director state"""
