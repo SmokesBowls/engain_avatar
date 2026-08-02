@@ -14,10 +14,11 @@ var flight_time = 0.0
 var center_position = Vector2()
 
 # AI Director integration
-const AI_TIMEOUT_SECONDS = 50.0
+const AI_TIMEOUT_SECONDS = 180.0
 const MAX_TYPED_INPUT_BYTES = 4096
 var waiting_for_ai = false
 var ai_timeout_timer: Timer
+var active_request_id = ""
 var active_client_request_id = ""
 var active_submitted_text = ""
 var request_sequence = 0
@@ -43,33 +44,68 @@ func _on_line_edit_text_submitted(text: String):
 
     print("🎮 Player input: ", submitted_text)
 
-    # Capture snapshot for visual context
-    if snapshot_manager:
-        snapshot_manager.capture_event("message_received", {"command": submitted_text})
-
     if not engain_bridge:
         print("❌ ERROR: EngAIn bridge is null!")
         waiting_for_ai = false
         dragon_speak("EngAIn bridge not connected - using fallback.")
         return
 
-    # Add visual context if available
-    var additional_context = {}
-    request_sequence += 1
-    active_client_request_id = "dragon_%d_%d" % [Time.get_ticks_usec(), request_sequence]
+    # Correlation exists before capture; capture completes before any visible UI mutation.
+    var client_request_id = _new_client_request_id()
+    active_client_request_id = client_request_id
     active_submitted_text = submitted_text
-    additional_context["client_request_id"] = active_client_request_id
+    var perception: Dictionary
     if snapshot_manager:
-        var stats = snapshot_manager.get_storage_stats()
-        additional_context["visual_snapshots_available"] = stats.total_snapshots > 0
-        additional_context["recent_visual_events"] = ["dragon_flight", "energy_streams", "crowd_activity"]
+        perception = snapshot_manager.capture_request_perception(client_request_id)
+    else:
+        perception = _unavailable_request_perception(client_request_id)
+    var additional_context = {
+        "client_request_id": client_request_id,
+        "companion_ref": "hermes_b",
+        "perception": perception
+    }
 
+    var request_id = engain_bridge.send_to_engain(submitted_text, additional_context)
+    if request_id.is_empty():
+        active_client_request_id = ""
+        active_submitted_text = ""
+        dragon_speak("EngAIn request channel is busy. Please try again.")
+        return
+    active_request_id = request_id
     waiting_for_ai = true
     input_box.editable = false
-    engain_bridge.send_to_engain(submitted_text, additional_context)
     input_box.clear()
     input_box.placeholder_text = "EngAIn is thinking..."
     setup_ai_timeout()
+
+func _new_client_request_id() -> String:
+    request_sequence += 1
+    return "dragon_%s_%d" % [Crypto.new().generate_random_bytes(16).hex_encode(), request_sequence]
+
+func _unavailable_request_perception(_client_request_id: String) -> Dictionary:
+    var captured_at = Time.get_unix_time_from_system()
+    var capture_id = "cap_%s_unavailable" % Crypto.new().generate_random_bytes(16).hex_encode()
+    return {
+        "schema": "engain.runtime_perception.v1",
+        "perception_state": "unavailable",
+        "capture_id": capture_id,
+        "capture_event": "message_received",
+        "capture_phase": "pre_dispatch_player_view.v1",
+        "captured_at": captured_at,
+        "project_id": "engain_avatar",
+        "scene_path": "res://addons/zwengain/scenes/EngAInDragon.tscn",
+        "snapshot": null,
+        "viewport": {
+            "availability": "unavailable",
+            "image_path": null,
+            "image_sha256": null,
+            "media_type": null,
+            "width": null,
+            "height": null,
+            "reason": "viewport_unavailable"
+        },
+        "unavailable_reason": "viewport_unavailable"
+    }
 
 func setup_ai_timeout():
     """Setup timeout for AI response"""
@@ -85,6 +121,7 @@ func _on_ai_timeout():
     """Handle AI timeout with fallback"""
     if waiting_for_ai:
         waiting_for_ai = false
+        active_request_id = ""
         active_client_request_id = ""
         var fallback = get_fallback_response(active_submitted_text)
         active_submitted_text = ""
@@ -180,8 +217,13 @@ func _physics_process(delta):
 
 func _on_ai_decision(ai_decision_data: Dictionary):
     """Handle decision from EngAIn AI Director"""
+    var response_request_id = str(ai_decision_data.get("request_id", ""))
     var response_client_request_id = str(ai_decision_data.get("client_request_id", ""))
-    if not waiting_for_ai or response_client_request_id != active_client_request_id:
+    if (
+        not waiting_for_ai
+        or response_request_id != active_request_id
+        or response_client_request_id != active_client_request_id
+    ):
         print("⚠️ Ignored stale or mismatched EngAIn response")
         return
 
@@ -203,6 +245,7 @@ func _on_ai_decision(ai_decision_data: Dictionary):
         return
 
     waiting_for_ai = false
+    active_request_id = ""
     active_client_request_id = ""
     active_submitted_text = ""
     if ai_timeout_timer:

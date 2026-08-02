@@ -59,6 +59,14 @@ var snapshot_cooldowns = {
 
 var last_snapshot_times = {}
 var purge_timer: Timer
+var request_capture_sequence: int = 0
+
+const RUNTIME_PERCEPTION_SCHEMA = "engain.runtime_perception.v1"
+const RUNTIME_SNAPSHOT_SCHEMA = "engain.runtime_snapshot.v1"
+const REQUEST_CAPTURE_EVENT = "message_received"
+const REQUEST_CAPTURE_PHASE = "pre_dispatch_player_view.v1"
+const PROJECT_ID = "engain_avatar"
+const DRAGON_SCENE_PATH = "res://addons/zwengain/scenes/EngAInDragon.tscn"
 
 func _ready():
     print("SnapshotManager: Initializing ZW Protocol snapshot system...")
@@ -83,6 +91,195 @@ func _ready():
     _auto_purge_snapshots()
     
     print("SnapshotManager: Ready! Storage limit: ", max_storage_mb, "MB")
+
+func capture_request_perception(client_request_id: String) -> Dictionary:
+    """Capture one immutable request-correlated viewport/metadata pair."""
+    request_capture_sequence += 1
+    var capture_id = "cap_%s_%d" % [_random_hex(16), request_capture_sequence]
+    var captured_at = Time.get_unix_time_from_system()
+
+    if client_request_id.is_empty():
+        return _unavailable_request_perception(capture_id, captured_at, "capture_failed")
+    if not _has_storage_space():
+        return _unavailable_request_perception(capture_id, captured_at, "storage_unavailable")
+    if not get_tree().current_scene or get_tree().current_scene.scene_file_path != DRAGON_SCENE_PATH:
+        return _unavailable_request_perception(capture_id, captured_at, "scene_unavailable")
+
+    var viewport = get_viewport()
+    if not viewport or not viewport.get_texture():
+        return _unavailable_request_perception(capture_id, captured_at, "viewport_unavailable")
+    var image = viewport.get_texture().get_image()
+    if not image or image.is_empty():
+        return _unavailable_request_perception(capture_id, captured_at, "viewport_unavailable")
+
+    # captured_at identifies the pixels returned above, before caller-visible UI mutation.
+    captured_at = Time.get_unix_time_from_system()
+    var image_path = "snapshots/perception_%s.png" % capture_id
+    var metadata_path = "snapshots/perception_%s.json" % capture_id
+    var temporary_suffix = _random_hex(16)
+    var image_temp_path = "res://.engain_capture_%s.%s.tmp.png" % [capture_id, temporary_suffix]
+    var metadata_temp_path = "res://.engain_capture_%s.%s.tmp.json" % [capture_id, temporary_suffix]
+
+    var image_error = image.save_png(image_temp_path)
+    if image_error != OK:
+        push_error("SnapshotManager: Failed request-correlated PNG write: " + str(image_error))
+        return _unavailable_request_perception(capture_id, captured_at, "image_write_failed")
+    var image_sha256 = _sha256_file(image_temp_path)
+    if image_sha256.is_empty():
+        _remove_snapshot_file(image_temp_path)
+        return _unavailable_request_perception(capture_id, captured_at, "image_write_failed")
+
+    var viewport_metadata = {
+        "availability": "available",
+        "image_path": image_path,
+        "image_sha256": image_sha256,
+        "media_type": "image/png",
+        "width": image.get_width(),
+        "height": image.get_height(),
+        "reason": null
+    }
+    var runtime = _request_runtime_state()
+    var metadata = {
+        "schema": RUNTIME_SNAPSHOT_SCHEMA,
+        "capture_id": capture_id,
+        "client_request_id": client_request_id,
+        "capture_event": REQUEST_CAPTURE_EVENT,
+        "capture_phase": REQUEST_CAPTURE_PHASE,
+        "captured_at": captured_at,
+        "project_id": PROJECT_ID,
+        "scene_path": DRAGON_SCENE_PATH,
+        "runtime": runtime,
+        "viewport": viewport_metadata
+    }
+    var metadata_file = FileAccess.open(metadata_temp_path, FileAccess.WRITE)
+    if not metadata_file:
+        _remove_snapshot_file(image_temp_path)
+        return _unavailable_request_perception(capture_id, captured_at, "metadata_write_failed")
+    metadata_file.store_string(JSON.stringify(metadata))
+    metadata_file.close()
+    var metadata_sha256 = _sha256_file(metadata_temp_path)
+    if metadata_sha256.is_empty():
+        _remove_snapshot_file(image_temp_path)
+        _remove_snapshot_file(metadata_temp_path)
+        return _unavailable_request_perception(capture_id, captured_at, "metadata_write_failed")
+
+    if not _publish_capture_pair(
+        image_temp_path,
+        metadata_temp_path,
+        capture_id,
+        image_sha256,
+        metadata_sha256
+    ):
+        _remove_snapshot_file(image_temp_path)
+        _remove_snapshot_file(metadata_temp_path)
+        return _unavailable_request_perception(capture_id, captured_at, "metadata_write_failed")
+
+    _remove_snapshot_file(image_temp_path)
+    _remove_snapshot_file(metadata_temp_path)
+    return {
+        "schema": RUNTIME_PERCEPTION_SCHEMA,
+        "perception_state": "full",
+        "capture_id": capture_id,
+        "capture_event": REQUEST_CAPTURE_EVENT,
+        "capture_phase": REQUEST_CAPTURE_PHASE,
+        "captured_at": captured_at,
+        "project_id": PROJECT_ID,
+        "scene_path": DRAGON_SCENE_PATH,
+        "snapshot": {
+            "metadata_path": metadata_path,
+            "metadata_sha256": metadata_sha256,
+            "metadata": metadata
+        },
+        "viewport": viewport_metadata,
+        "unavailable_reason": null
+    }
+
+func _random_hex(byte_count: int) -> String:
+    var crypto = Crypto.new()
+    return crypto.generate_random_bytes(byte_count).hex_encode()
+
+func _publish_capture_pair(
+    image_temporary_path: String,
+    metadata_temporary_path: String,
+    capture_id: String,
+    image_sha256: String,
+    metadata_sha256: String
+) -> bool:
+    var helper_output: Array = []
+    var result = OS.execute("/usr/bin/python3", [
+        ProjectSettings.globalize_path("res://hermes_session_adapter.py"),
+        "--publish-snapshot-pair",
+        ProjectSettings.globalize_path("res://"),
+        ProjectSettings.globalize_path(image_temporary_path),
+        ProjectSettings.globalize_path(metadata_temporary_path),
+        capture_id,
+        image_sha256,
+        metadata_sha256
+    ], helper_output, true)
+    return result == 0 and "ENGAIN_SNAPSHOT_PAIR_PUBLISHED=1" in "\n".join(helper_output)
+
+func _request_runtime_state() -> Dictionary:
+    var current_state = _get_current_game_state()
+    var inventory = current_state.get("inventory", [])
+    if not inventory is Array:
+        inventory = []
+    var player_position = current_state.get("player_position", null)
+    if player_position != null and not player_position is String:
+        player_position = str(player_position)
+    var current_location = str(current_state.get("current_location", ""))
+    if current_location.is_empty():
+        var bridge = get_node_or_null("../CharacterBody2D/EngAInBridge")
+        if bridge:
+            var bridge_state = bridge.current_game_state
+            var world_state = bridge_state.get("world_state", {})
+            current_location = str(world_state.get("location", ""))
+    return {
+        "fps": float(Engine.get_frames_per_second()),
+        "current_location": current_location,
+        "inventory": inventory,
+        "player_position": player_position
+    }
+
+func _unavailable_request_perception(capture_id: String, captured_at: float, reason: String) -> Dictionary:
+    return {
+        "schema": RUNTIME_PERCEPTION_SCHEMA,
+        "perception_state": "unavailable",
+        "capture_id": capture_id,
+        "capture_event": REQUEST_CAPTURE_EVENT,
+        "capture_phase": REQUEST_CAPTURE_PHASE,
+        "captured_at": captured_at,
+        "project_id": PROJECT_ID,
+        "scene_path": DRAGON_SCENE_PATH,
+        "snapshot": null,
+        "viewport": {
+            "availability": "unavailable",
+            "image_path": null,
+            "image_sha256": null,
+            "media_type": null,
+            "width": null,
+            "height": null,
+            "reason": reason
+        },
+        "unavailable_reason": reason
+    }
+
+func _sha256_file(file_path: String) -> String:
+    var file = FileAccess.open(file_path, FileAccess.READ)
+    if not file:
+        return ""
+    var hashing = HashingContext.new()
+    if hashing.start(HashingContext.HASH_SHA256) != OK:
+        file.close()
+        return ""
+    while file.get_position() < file.get_length():
+        var remaining = file.get_length() - file.get_position()
+        hashing.update(file.get_buffer(min(65536, remaining)))
+    file.close()
+    return hashing.finish().hex_encode()
+
+func _remove_snapshot_file(file_path: String):
+    if FileAccess.file_exists(file_path):
+        DirAccess.remove_absolute(ProjectSettings.globalize_path(file_path))
 
 func capture_snapshot(event_type: String, zw_packet: Dictionary, state: Dictionary, priority: SnapshotPriority = SnapshotPriority.MEDIUM):
     """Core snapshot capture function - simplified for now"""
@@ -301,6 +498,75 @@ func capture_event(event_name: String, data: Dictionary = {}):
 
 func _auto_purge_snapshots():
     print("SnapshotManager: Running cleanup...")
+    var snapshots_path = ProjectSettings.globalize_path("res://snapshots")
+    var directory = DirAccess.open(snapshots_path)
+    if not directory:
+        return
+    var now = Time.get_unix_time_from_system()
+    var cutoff = now - float(purge_older_than_hours * 3600)
+    var records: Array = []
+    var total_bytes = 0
+    directory.list_dir_begin()
+    var name = directory.get_next()
+    while not name.is_empty():
+        var absolute_path = snapshots_path.path_join(name)
+        if directory.current_is_dir():
+            if name == ".claims":
+                _clear_capture_claims(absolute_path)
+        elif name.begins_with(".perception_"):
+            DirAccess.remove_absolute(absolute_path)
+        elif name.begins_with("perception_cap_") and name.ends_with(".json"):
+            var image_name = name.trim_suffix(".json") + ".png"
+            var image_path = snapshots_path.path_join(image_name)
+            if FileAccess.file_exists(image_path):
+                var pair_bytes = _snapshot_file_size(absolute_path) + _snapshot_file_size(image_path)
+                records.append({
+                    "metadata": absolute_path,
+                    "image": image_path,
+                    "modified": FileAccess.get_modified_time(absolute_path),
+                    "bytes": pair_bytes
+                })
+                total_bytes += pair_bytes
+        elif name.begins_with("perception_cap_") and name.ends_with(".png"):
+            var metadata_name = name.trim_suffix(".png") + ".json"
+            if (
+                not FileAccess.file_exists(snapshots_path.path_join(metadata_name))
+                and FileAccess.get_modified_time(absolute_path) < cutoff
+            ):
+                DirAccess.remove_absolute(absolute_path)
+        name = directory.get_next()
+    directory.list_dir_end()
+    records.sort_custom(func(a, b): return a["modified"] < b["modified"])
+    var byte_limit = int(max_storage_mb * 1024.0 * 1024.0)
+    while not records.is_empty() and (
+        records.size() > max_snapshots
+        or total_bytes > byte_limit
+        or records[0]["modified"] < cutoff
+    ):
+        var record = records.pop_front()
+        DirAccess.remove_absolute(record["metadata"])
+        DirAccess.remove_absolute(record["image"])
+        total_bytes -= record["bytes"]
+
+func _clear_capture_claims(claim_root: String):
+    var claims = DirAccess.open(claim_root)
+    if not claims:
+        return
+    claims.list_dir_begin()
+    var claim_name = claims.get_next()
+    while not claim_name.is_empty():
+        if claims.current_is_dir():
+            DirAccess.remove_absolute(claim_root.path_join(claim_name))
+        claim_name = claims.get_next()
+    claims.list_dir_end()
+
+func _snapshot_file_size(path: String) -> int:
+    var file = FileAccess.open(path, FileAccess.READ)
+    if not file:
+        return 0
+    var length = file.get_length()
+    file.close()
+    return length
 
 func manual_snapshot(description: String):
     capture_event("manual_capture", {"description": description})
