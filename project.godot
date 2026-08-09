@@ -25,7 +25,7 @@ EventBus="*res://addons/zwengain/scripts/EventBus.gd"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/zwengain/plugin.cfg")
+enabled=PackedStringArray("res://addons/godot_ollama_task_performer/plugin.cfg", "res://addons/zwengain/plugin.cfg")
 
 [rendering]
 
