@@ -1,0 +1,120 @@
+{
+	"additional_context": {
+		"client_request_id": "dragon_31c2076f9c07cbdf1f4bb99163601ca2_1",
+		"companion_ref": "hermes_b",
+		"perception": {
+			"capture_event": "message_received",
+			"capture_id": "cap_e875b7ec2c6ebf1b2cb7e358800c4b95_1",
+			"capture_phase": "pre_dispatch_player_view.v1",
+			"captured_at": 1786494485.73776,
+			"perception_state": "full",
+			"project_id": "engain_avatar",
+			"scene_path": "res://addons/zwengain/scenes/EngAInDragon.tscn",
+			"schema": "engain.runtime_perception.v1",
+			"snapshot": {
+				"metadata": {
+					"capture_event": "message_received",
+					"capture_id": "cap_e875b7ec2c6ebf1b2cb7e358800c4b95_1",
+					"capture_phase": "pre_dispatch_player_view.v1",
+					"captured_at": 1786494485.73776,
+					"client_request_id": "dragon_31c2076f9c07cbdf1f4bb99163601ca2_1",
+					"project_id": "engain_avatar",
+					"runtime": {
+						"current_location": "Cosmic Command Center",
+						"fps": 60.0,
+						"inventory": [],
+						"player_position": null
+					},
+					"scene_path": "res://addons/zwengain/scenes/EngAInDragon.tscn",
+					"schema": "engain.runtime_snapshot.v1",
+					"viewport": {
+						"availability": "available",
+						"height": 619,
+						"image_path": "snapshots/perception_cap_e875b7ec2c6ebf1b2cb7e358800c4b95_1.png",
+						"image_sha256": "acb358728378b3dbeb0171c481b5705e19c97dde87eaa327ca1a66677c7c8703",
+						"media_type": "image/png",
+						"reason": null,
+						"width": 1100
+					}
+				},
+				"metadata_path": "snapshots/perception_cap_e875b7ec2c6ebf1b2cb7e358800c4b95_1.json",
+				"metadata_sha256": "2bf56319a03201bcdf7c882da3873640ead6d3edd3bdcba240a898ef01cd5cf1"
+			},
+			"unavailable_reason": null,
+			"viewport": {
+				"availability": "available",
+				"height": 619,
+				"image_path": "snapshots/perception_cap_e875b7ec2c6ebf1b2cb7e358800c4b95_1.png",
+				"image_sha256": "acb358728378b3dbeb0171c481b5705e19c97dde87eaa327ca1a66677c7c8703",
+				"media_type": "image/png",
+				"reason": null,
+				"width": 1100
+			}
+		}
+	},
+	"game_state": {
+		"characters": {
+			"dragon_council": {
+				"aspects": [
+					"Time",
+					"Space",
+					"Memory",
+					"Dream",
+					"Paradox",
+					"Entropy",
+					"Anchor",
+					"Echo",
+					"Transformation"
+				],
+				"collective_wisdom": 0.8,
+				"cooperation_level": 0.9,
+				"count": 9
+			},
+			"player": {
+				"abilities": [
+					"entropy_sight",
+					"dimensional_awareness"
+				],
+				"loyalty": 1.0,
+				"name": "Consciousness",
+				"role": "reality_manipulator"
+			}
+		},
+		"current_scene": "cosmic_interface_with_dragons",
+		"entropy_level": 45.0,
+		"narrative_threads": [],
+		"pending_decisions": [],
+		"player_stats": {
+			"entropy_mastery": 0.0,
+			"level": 1
+		},
+		"recent_actions": [
+			"GENERAL_INPUT"
+		],
+		"world_state": {
+			"active_phenomena": [
+				"dragon_flight_patterns",
+				"energy_currents",
+				"crowd_movement"
+			],
+			"akashic_flows_discovered": false,
+			"dimensional_anchors": [
+				"TimelineAnchor",
+				"MandelaLock"
+			],
+			"environment": "Ancient temple with energy streams and crowds",
+			"location": "Cosmic Command Center",
+			"reality_stability": 0.75,
+			"session_started_data": {
+				"crowd_present": true,
+				"dragon_count": 9,
+				"energy_flows_active": true,
+				"environment": "ancient_temple_with_energy_streams"
+			},
+			"session_started_triggered": true
+		}
+	},
+	"player_input": "you almost ready to build your throne?",
+	"request_id": "req_5ed392c6cc5d366051ba4fd8a0a5838b",
+	"timestamp": 1786494486.18603
+}

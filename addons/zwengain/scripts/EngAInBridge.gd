@@ -4,11 +4,17 @@ extends Node
 signal ai_decision_received(decision_data)
 signal state_sync_complete()
 
-var engain_request_file = "engain_request.json"
-var engain_response_file = "engain_response.json" 
+const MAILBOX_ROOT = "/mnt/data-drive/engain-runtime-mailboxes/dragon2d"
+var engain_request_file = MAILBOX_ROOT + "/request.json"
+var engain_response_file = MAILBOX_ROOT + "/response.json"
+const CALL_LIFETIME_SECONDS = 185.0
+const LISTENER_ABSENT = "LISTENER_ABSENT"
+const MAILBOX_BUSY = "MAILBOX_BUSY"
+const MAILBOX_STALE = "MAILBOX_STALE"
 var file_watcher_timer: Timer
 var last_response_time = 0.0
 var pending_request_id = ""
+var pending_call_id = ""
 var pending_client_request_id = ""
 var pending_capture_id = ""
 var pending_requested_state = ""
@@ -105,11 +111,14 @@ func send_to_engain(player_input: String, additional_context: Dictionary = {}) -
     
     # Build comprehensive request
     var request_id = generate_request_id()
+    var request_timestamp = Time.get_unix_time_from_system()
     var engain_request = {
+        "call_id": request_id,
+        "expires_at": request_timestamp + CALL_LIFETIME_SECONDS,
         "player_input": player_input,
         "game_state": current_game_state.duplicate(true),
         "additional_context": additional_context,
-        "timestamp": Time.get_unix_time_from_system(),
+        "timestamp": request_timestamp,
         "request_id": request_id
     }
     
@@ -130,6 +139,7 @@ func send_to_engain(player_input: String, additional_context: Dictionary = {}) -
     # request visible to the adapter. Values come from the serialized wire form
     # so floating-point timestamps match what the adapter actually receives.
     pending_request_id = request_id
+    pending_call_id = request_id
     pending_client_request_id = str(wire_context.get("client_request_id", ""))
     var perception = wire_context.get("perception", {})
     pending_capture_id = str(perception.get("capture_id", "")) if perception is Dictionary else ""
@@ -171,17 +181,22 @@ func send_to_engain(player_input: String, additional_context: Dictionary = {}) -
         return ""
 
 func _publish_request_file(temporary_path: String) -> bool:
-    if FileAccess.file_exists(engain_request_file):
-        return false
-    var result = OS.execute("/usr/bin/ln", [
-        "--",
-        ProjectSettings.globalize_path("res://" + temporary_path),
-        ProjectSettings.globalize_path("res://" + engain_request_file)
-    ])
+    var output: Array = []
+    var result = OS.execute("/usr/bin/python3", [
+        ProjectSettings.globalize_path("res://hermes_session_adapter.py"),
+        "--publish-request",
+        ProjectSettings.globalize_path("res://" + temporary_path)
+    ], output, true)
+    var detail = "\n".join(output)
     if result != 0:
+        if detail.contains(LISTENER_ABSENT):
+            push_warning(LISTENER_ABSENT + ": no live mailbox worker")
+        elif detail.contains(MAILBOX_STALE):
+            push_warning(MAILBOX_STALE + ": expired abandoned call cleared")
+        else:
+            push_warning(MAILBOX_BUSY + ": live call is already pending")
         return false
-    DirAccess.remove_absolute(ProjectSettings.globalize_path("res://" + temporary_path))
-    return true
+    return detail.contains("ENGAIN_REQUEST_PUBLISHED=1")
 
 func extract_action_type(input_text: String) -> String:
     """Extract action type for recent actions tracking"""
@@ -263,6 +278,7 @@ func _check_for_ai_response():
 
 func _clear_pending_response_expectation():
     pending_request_id = ""
+    pending_call_id = ""
     pending_client_request_id = ""
     pending_capture_id = ""
     pending_requested_state = ""
@@ -271,11 +287,17 @@ func _clear_pending_response_expectation():
     pending_image_sha256 = null
 
 func _validate_workload_3_response(ai_decision: Variant) -> bool:
-    if not _has_exact_keys(ai_decision, [
-        "request_id", "client_request_id", "narrative_response", "action_type",
+    var response_keys = [
+        "call_id", "request_id", "client_request_id", "narrative_response", "action_type",
         "state_changes", "director_analysis", "reasoning", "entropy_impact",
         "timestamp", "provider_session_ref", "perception_result"
-    ]):
+    ]
+    if pending_call_id.is_empty():
+        response_keys.erase("call_id")
+    if not _has_exact_keys(ai_decision, response_keys):
+        return false
+    var response_call_id = ai_decision.get("call_id")
+    if not pending_call_id.is_empty() and response_call_id != pending_call_id:
         return false
     if pending_request_id.is_empty() or ai_decision.get("request_id") != pending_request_id:
         return false
